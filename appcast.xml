@@ -3,6 +3,20 @@
     <channel>
         <title>woorilee</title>
         <item>
+            <title>1.0.8</title>
+            <pubDate>Thu, 10 Dec 2026 01:56:03 +0900</pubDate>
+            <sparkle:version>110</sparkle:version>
+            <sparkle:shortVersionString>1.0.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+                <h3>1.0.8</h3>
+                <ul>
+                  <li>자동 변환 모드가 꺼져 있을 때 입력한 글자가 곧바로 확정됩니다.</li>
+                </ul>
+            ]]></description>
+            <enclosure url="https://github.com/twoprom/woorilee/releases/download/v1.0.8/woorilee.zip" length="111479841" type="application/octet-stream" sparkle:edSignature="7uJoTuWYcvvT3/JMDpUNUMsO33kMij+dnxpxoA1TK6v7aoy9Iow5f8swpQyk7sMlL2e9xwfgSVDNfL1saF5OCQ=="/>
+        </item>
+        <item>
             <title>1.0.7</title>
             <pubDate>Thu, 26 Nov 2026 17:15:00 +0900</pubDate>
             <sparkle:version>109</sparkle:version>
