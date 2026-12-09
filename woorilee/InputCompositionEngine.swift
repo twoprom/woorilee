@@ -145,6 +145,106 @@ struct InputCompositionEngine {
         }
     }
 
+    /// replacementRange를 무시하는 터미널 계열. 직접 조합을 쓰지 않는다.
+    static let directCompositionExcludedBundleIdentifiers: Set<String> = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "net.kovidgoyal.kitty",
+        "com.github.wez.wezterm",
+        "org.alacritty",
+        "io.alacritty",
+        "dev.warp.Warp-Stable",
+        "com.mitchellh.ghostty",
+    ]
+
+    func canUseDirectComposition() -> Bool {
+        if session.isDirectCompositionDisabled {
+            return false
+        }
+
+        if let bundleIdentifier = client.bundleIdentifier(),
+           Self.directCompositionExcludedBundleIdentifiers.contains(bundleIdentifier) {
+            return false
+        }
+
+        return client.selectedRange().location != NSNotFound
+    }
+
+    /// 직접 조합 범위 바로 뒤에 캐럿이 있고(가능하면 문서 내용도 preedit과 같은지) 확인한다.
+    func isDirectPreeditIntact() -> Bool {
+        guard let range = session.directPreeditRange else {
+            return false
+        }
+
+        let selected = client.selectedRange()
+        guard selected.location == range.location + range.length, selected.length == 0 else {
+            return false
+        }
+
+        if let substring = client.attributedSubstring(from: range) {
+            return substring.string == session.preeditText
+        }
+
+        return true
+    }
+
+    /// 사용자가 캐럿을 옮기거나 문서가 바뀌어 직접 조합 범위가 낡았으면 포기한다. 문서에 있는 텍스트는
+    /// 사실상 확정된 것으로 둔다. 로그에는 범위/길이만 남긴다.
+    func abandonDirectCompositionIfStale() {
+        guard session.isDirectComposing, !isDirectPreeditIntact() else {
+            return
+        }
+
+        debugLog(
+            "directAbandon range=\(inputDebugRangeString(session.directPreeditRange ?? NSRange(location: NSNotFound, length: 0))) selected=\(inputDebugRangeString(client.selectedRange())) preeditLength=\(session.preeditText.utf16.count)"
+        )
+        session.resetHangulState()
+        session.clearDirectPreeditRange()
+    }
+
+    /// `session.process` / `session.backspace` 성공 직후 호출한다. libhangul의 commit 문자열은
+    /// `getCommitString()` 호출 시 비워지므로(소비형) 여기서 한 번만 읽어 이번 호출분만 삽입한다.
+    func applyDirectHangulUpdate(initialSelection: NSRange) {
+        let committed = session.committedText
+        let preedit = session.preeditText
+        let text = committed + preedit
+        let replacement = session.directPreeditRange ?? Self.replacementRange(forSelection: initialSelection)
+
+        guard replacement.location != NSNotFound else {
+            client.insertText(text, replacementRange: replacement)
+            session.disableDirectComposition()
+            session.resetHangulState()
+            session.clearDirectPreeditRange()
+            return
+        }
+
+        debugLog(
+            "directInsert textLength=\(text.utf16.count) preeditLength=\(preedit.utf16.count) replacement=\(inputDebugRangeString(replacement))"
+        )
+        client.insertText(text, replacementRange: replacement)
+
+        guard !preedit.isEmpty else {
+            session.clearDirectPreeditRange()
+            return
+        }
+
+        let newRange = NSRange(
+            location: replacement.location + inputUTF16Length(of: committed),
+            length: inputUTF16Length(of: preedit)
+        )
+        session.setDirectPreeditRange(newRange)
+
+        let selected = client.selectedRange()
+        if selected.location != newRange.location + newRange.length || selected.length != 0 {
+            debugLog(
+                "directDisable selected=\(inputDebugRangeString(selected)) expectedEnd=\(newRange.location + newRange.length)"
+            )
+            session.disableDirectComposition()
+            session.resetHangulState()
+            session.clearDirectPreeditRange()
+        }
+    }
+
     func clearMarkedText() {
         if let markedRange = effectiveMarkedRange() {
             client.setMarkedText(
@@ -184,6 +284,12 @@ struct InputCompositionEngine {
     func commitCurrentComposition() {
         if session.isRealtimeHanjaMode {
             commitRealtimeComposition()
+            return
+        }
+
+        if session.isDirectComposing {
+            // 미완성 음절이 이미 문서에 쓰여 있다. 아무것도 삽입하지 않고 상태만 정리한다.
+            session.reset()
             return
         }
 
