@@ -39,6 +39,10 @@ final class InputController: IMKInputSessionController {
             return ""
         }
 
+        if session.isDirectComposing {
+            return ""
+        }
+
         if session.hasRealtimeClause {
             return session.realtimeDisplayText
         }
@@ -295,10 +299,13 @@ final class InputController: IMKInputSessionController {
         client: any IMKTextInput,
         session: InputSession
     ) -> Bool {
+        let composition = compositionEngine(for: client, session: session)
+        if !shouldUseRealtimeHanja(session: session) {
+            composition.abandonDirectCompositionIfStale()
+        }
         let selectedRange = client.selectedRange()
         let hadPendingComposition = session.hasPendingHangulText
         let hadRealtimeClause = session.hasRealtimeClause
-        let composition = compositionEngine(for: client, session: session)
         // 새 글자 입력은 소스를 바꿔 수동 경계 오프셋을 무효화하므로 오버레이를 버리고 Kiwi 분절로 복귀한다.
         session.clearManualSegmentation()
         debugLog(
@@ -327,6 +334,13 @@ final class InputController: IMKInputSessionController {
         let processed = session.process(char)
 
         if processed {
+            // 비실시간 모드: 밑줄 없이 문서에 직접 쓴다. 이미 marked로 시작한 조합은 중간에 전환하지 않는다.
+            if !shouldUseRealtimeHanja(session: session),
+               session.isDirectComposing || (!hadPendingComposition && composition.canUseDirectComposition()) {
+                composition.applyDirectHangulUpdate(initialSelection: selectedRange)
+                return true
+            }
+
             if shouldUseRealtimeHanja(session: session) {
                 session.beginRealtimeClauseIfNeeded()
             }
@@ -365,6 +379,10 @@ final class InputController: IMKInputSessionController {
 
     override func composedString(_ sender: any IMKTextInput) -> Any? {
         let session = inputSession(for: sender)
+        if session.isDirectComposing {
+            return ""
+        }
+
         if session.hasRealtimeClause {
             return session.realtimeDisplayText.isEmpty
                 ? ""
@@ -377,6 +395,10 @@ final class InputController: IMKInputSessionController {
 
     override func originalString(_ sender: any IMKTextInput) -> NSAttributedString? {
         let session = inputSession(for: sender)
+        if session.isDirectComposing {
+            return NSAttributedString(string: "")
+        }
+
         if session.hasRealtimeClause {
             return inputRealtimeMarkedAttributedString(session.realtimeClauseState)
         }
@@ -531,6 +553,23 @@ final class InputController: IMKInputSessionController {
             return false
         }
 
+        if session.isDirectComposing {
+            composition.abandonDirectCompositionIfStale()
+            guard session.isDirectComposing else {
+                return false
+            }
+
+            if session.backspace(), !session.preeditText.isEmpty {
+                composition.applyDirectHangulUpdate(initialSelection: client.selectedRange())
+                return true
+            }
+
+            // 문서에 남은 낱자 하나는 호스트가 직접 지우게 한다.
+            session.resetHangulState()
+            session.clearDirectPreeditRange()
+            return false
+        }
+
         guard session.hasPendingHangulText else {
             return false
         }
@@ -655,6 +694,11 @@ final class InputController: IMKInputSessionController {
             return true
         }
 
+        if session.isDirectComposing {
+            commitCurrentComposition(client, session: session)
+            return false
+        }
+
         if session.hasPendingHangulText {
             commitCurrentComposition(client, session: session)
             return true
@@ -668,6 +712,11 @@ final class InputController: IMKInputSessionController {
             dismissRealtimeCandidatePanel(session: session)
             compositionEngine(for: client, session: session).cancelRealtimeComposition()
             return true
+        }
+
+        if session.isDirectComposing {
+            commitCurrentComposition(client, session: session)
+            return false
         }
 
         if session.hasPendingHangulText {
@@ -699,6 +748,11 @@ final class InputController: IMKInputSessionController {
             composition.updateDisplay()
             showRealtimeCandidatePanelIfAvailable(client: client, session: session)
             return true
+        }
+
+        if session.isDirectComposing {
+            commitCurrentComposition(client, session: session)
+            return false
         }
 
         if !session.hasPendingHangulText {
@@ -1119,6 +1173,11 @@ final class InputController: IMKInputSessionController {
         if session.isRealtimeHanjaMode {
             dismissRealtimeCandidatePanel(session: session, force: true)
             compositionEngine(for: client, session: session).commitRealtimeSourceText()
+        }
+
+        // 직접 조합(밑줄 없음)은 이미 문서에 있으므로 확정만 해 두면 문서 기준 대상 추출 경로를 탄다.
+        if session.isDirectComposing {
+            commitCurrentComposition(client, session: session)
         }
 
         let attempt = beginManualHanjaConversion(client, session: session)

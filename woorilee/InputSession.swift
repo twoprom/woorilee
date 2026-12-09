@@ -184,6 +184,28 @@ final class InputSession {
     /// fetch is ATTEMPTED, regardless of success, so a failed/empty fetch doesn't retry on every
     /// keystroke of the same composition.
     private(set) var documentContextFetchAttempted = false
+    /// 비실시간 직접 조합: 밑줄(marked text) 없이 문서에 곧바로 쓰여 있는 미완성 음절의 문서 범위.
+    /// non-nil이면 직접 조합이 진행 중이다.
+    private(set) var directPreeditRange: NSRange?
+    /// 이 클라이언트가 제자리 치환(replacementRange)을 지원하지 않음이 확인되면 true. `reset()`으로
+    /// 지우지 않는다(`hanjaSessionContext`처럼 세션 객체 수명 동안 유지).
+    private(set) var isDirectCompositionDisabled = false
+
+    var isDirectComposing: Bool {
+        directPreeditRange != nil
+    }
+
+    func setDirectPreeditRange(_ range: NSRange) {
+        directPreeditRange = range
+    }
+
+    func clearDirectPreeditRange() {
+        directPreeditRange = nil
+    }
+
+    func disableDirectComposition() {
+        isDirectCompositionDisabled = true
+    }
 
     var preeditText: String {
         inputUCSCharsToString(hangul.getPreeditString())
@@ -623,6 +645,7 @@ final class InputSession {
     func reset() {
         hangul.reset()
         rangeState.finishComposition()
+        directPreeditRange = nil
         compositionMode = .hangul
         realtimeClauseState = RealtimeClauseState()
         clearManualPanelState()
