@@ -7,8 +7,13 @@ import XCTest
 
 @MainActor
 final class DirectHangulCompositionTests: XCTestCase {
+    private final class Clock {
+        var uptime: TimeInterval = 100
+    }
+
     @MainActor
     private struct Harness {
+        let clock: Clock
         let client: FakeIMKTextInput
         let session: InputSession
         let engine: InputCompositionEngine
@@ -45,7 +50,8 @@ final class DirectHangulCompositionTests: XCTestCase {
         client.stubbedSelectedRange = selected
         client.autoAdvanceSelectionOnInsert = autoAdvance
         let session = InputSession()
-        let engine = InputCompositionEngine(
+        let clock = Clock()
+        var engine = InputCompositionEngine(
             client: client,
             session: session,
             analyzeRealtimeClause: { _, _, _ in RealtimeClauseAnalysis(segments: [], clauseContentFeatures: []) },
@@ -54,7 +60,8 @@ final class DirectHangulCompositionTests: XCTestCase {
             updateComposition: {},
             debugLog: { _ in }
         )
-        return Harness(client: client, session: session, engine: engine)
+        engine.currentUptime = { clock.uptime }
+        return Harness(clock: clock, client: client, session: session, engine: engine)
     }
 
     func testPreeditGrowsInPlaceWithoutMarkedText() {
@@ -140,9 +147,103 @@ final class DirectHangulCompositionTests: XCTestCase {
         XCTAssertEqual(h.session.preeditText, "")
     }
 
-    func testHostIgnoringReplacementRangeDisablesDirectMode() {
+    /// 빠른 입력에서 '감'이 'ㄱ마'가 되던 회귀: 호스트가 ㄱ을 쓰기 전의 캐럿을 돌려준다.
+    func testLaggingCaretKeepsComposing() {
+        let h = makeHarness(autoAdvance: false)
+        h.type("r")
+        h.clock.uptime += 0.03
+        h.type("k")
+        h.client.stubbedSelectedRange = NSRange(location: 6, length: 0) // 호스트가 따라잡음
+        h.clock.uptime += 0.03
+        h.type("a")
+
+        XCTAssertEqual(h.client.insertCalls.map(\.text), ["ㄱ", "가", "감"])
+        XCTAssertEqual(h.client.insertCalls.map(\.replacementRange), [
+            NSRange(location: 5, length: 0),
+            NSRange(location: 5, length: 1),
+            NSRange(location: 5, length: 1),
+        ])
+        XCTAssertFalse(h.session.isDirectCompositionDisabled)
+    }
+
+    func testLaggingCaretAcrossSyllablesKeepsComposing() {
+        let h = makeHarness(autoAdvance: false)
+        for c in "rkskek" { // 가나다
+            h.type(c)
+            h.clock.uptime += 0.03
+        }
+
+        XCTAssertEqual(h.client.insertCalls.map(\.text), ["ㄱ", "가", "간", "가나", "낟", "나다"])
+        XCTAssertEqual(h.session.directPreeditRange, NSRange(location: 7, length: 1))
+    }
+
+    func testLaggingCaretAfterReplacingSelectionKeepsComposing() {
+        let h = makeHarness(selected: NSRange(location: 5, length: 3), autoAdvance: false)
+        h.type("r")
+        h.type("k")
+
+        XCTAssertEqual(h.client.insertCalls.map(\.text), ["ㄱ", "가"])
+        XCTAssertEqual(h.client.insertCalls.last?.replacementRange, NSRange(location: 5, length: 1))
+    }
+
+    func testLaggingDocumentContentKeepsComposing() {
+        let h = makeHarness()
+        h.type("r")
+        h.client.attributedSubstringHandler = { _ in NSAttributedString(string: "ㄱ") }
+        h.type("k") // 가를 썼지만 호스트는 아직 ㄱ을 돌려준다
+        h.type("a")
+
+        XCTAssertEqual(h.client.insertCalls.map(\.text), ["ㄱ", "가", "감"])
+    }
+
+    func testStaleDocumentContentAbandonsAfterTolerance() {
+        let h = makeHarness()
+        h.type("r")
+        h.client.attributedSubstringHandler = { _ in NSAttributedString(string: "ㄱ") }
+        h.type("k")
+        h.clock.uptime += 1
+
+        h.engine.abandonDirectCompositionIfStale()
+
+        XCTAssertFalse(h.session.isDirectComposing)
+        XCTAssertFalse(h.session.isDirectCompositionDisabled)
+    }
+
+    func testCaretMovedBackToStartAfterConfirmationAbandons() {
+        let h = makeHarness()
+        h.type("r")
+        h.type("k") // 이 시점에 ㄱ의 반영이 확인된다
+        h.client.stubbedSelectedRange = NSRange(location: 5, length: 0) // 사용자가 음절 앞을 클릭
+
+        h.type("a")
+
+        XCTAssertEqual(h.client.insertCalls.last?.text, "ㅁ")
+        XCTAssertEqual(h.client.insertCalls.last?.replacementRange, NSRange(location: 5, length: 0))
+        XCTAssertFalse(h.session.isDirectCompositionDisabled)
+    }
+
+    func testHostNeverUpdatingCaretDisablesDirectModeAfterTolerance() {
         let h = makeHarness(autoAdvance: false)
         h.type("g")
+        XCTAssertTrue(h.session.isDirectComposing)
+        h.clock.uptime += 1
+        h.engine.abandonDirectCompositionIfStale()
+
+        XCTAssertTrue(h.session.isDirectCompositionDisabled)
+        XCTAssertFalse(h.session.isDirectComposing)
+        XCTAssertEqual(h.session.preeditText, "")
+        XCTAssertFalse(h.engine.canUseDirectComposition())
+    }
+
+    func testHostIgnoringReplacementRangeDisablesDirectMode() {
+        let h = makeHarness()
+        h.type("g")
+        h.client.autoAdvanceSelectionOnInsert = false
+        h.client.stubbedSelectedRange = NSRange(location: 6, length: 0)
+        h.client.onInsert = { [client = h.client] in
+            client.stubbedSelectedRange = NSRange(location: 7, length: 0) // 치환하지 않고 덧붙임
+        }
+        h.type("k")
 
         XCTAssertTrue(h.session.isDirectCompositionDisabled)
         XCTAssertFalse(h.session.isDirectComposing)
@@ -151,8 +252,8 @@ final class DirectHangulCompositionTests: XCTestCase {
     }
 
     func testResetDoesNotClearDisabledFlag() {
-        let h = makeHarness(autoAdvance: false)
-        h.type("g")
+        let h = makeHarness()
+        h.session.disableDirectComposition()
         h.session.reset()
         XCTAssertTrue(h.session.isDirectCompositionDisabled)
     }

@@ -33,6 +33,8 @@ final class FakeIMKTextInput: NSObject, IMKTextInput {
     /// When true, `insertText` advances `stubbedSelectedRange` to the end of the inserted text
     /// (like a real text view). Off by default so existing tests are unaffected.
     var autoAdvanceSelectionOnInsert = false
+    /// Called after each `insertText`, to simulate hosts that move the caret in unusual ways.
+    var onInsert: (() -> Void)?
 
     func insertText(_ string: Any!, replacementRange: NSRange) {
         let text = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
@@ -41,6 +43,7 @@ final class FakeIMKTextInput: NSObject, IMKTextInput {
             let start = replacementRange.location != NSNotFound ? replacementRange.location : stubbedSelectedRange.location
             stubbedSelectedRange = NSRange(location: start + (text as NSString).length, length: 0)
         }
+        onInsert?()
     }
 
     func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {
