@@ -3,6 +3,20 @@
     <channel>
         <title>woorilee</title>
         <item>
+            <title>1.0.9</title>
+            <pubDate>Sun, 27 Dec 2026 22:35:39 +0900</pubDate>
+            <sparkle:version>111</sparkle:version>
+            <sparkle:shortVersionString>1.0.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+                <h3>1.0.9</h3>
+                <ul>
+                  <li>한글 입력 성능을 개선했습니다.</li>
+                </ul>
+            ]]></description>
+            <enclosure url="https://github.com/twoprom/woorilee/releases/download/v1.0.9/woorilee.zip" length="111491198" type="application/octet-stream" sparkle:edSignature="nJry04AC2QSwMT8DryCbQ5tXZjbePHnnJoyqmhRoWyTLn1R00jq4Tx4DNCiFfzjA3xxCgG4scVnkjPQ5QEl2Bg=="/>
+        </item>
+        <item>
             <title>1.0.8</title>
             <pubDate>Thu, 10 Dec 2026 01:56:03 +0900</pubDate>
             <sparkle:version>110</sparkle:version>
