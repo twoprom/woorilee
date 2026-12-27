@@ -125,6 +125,13 @@ struct InputRangeState {
     }
 }
 
+/// 직접 조합이 문서에 쓴 기록 한 건. 호스트가 아직 이 쓰기를 반영하지 않았을 때 돌려줄 값을 담는다.
+struct DirectCompositionWrite: Equatable {
+    let selectionBefore: NSRange
+    let preeditBefore: String
+    let uptime: TimeInterval
+}
+
 struct PendingManualHanjaTrigger: Equatable {
     let keyCode: UInt16
     let modifiers: NSEvent.ModifierFlags
@@ -187,6 +194,10 @@ final class InputSession {
     /// 비실시간 직접 조합: 밑줄(marked text) 없이 문서에 곧바로 쓰여 있는 미완성 음절의 문서 범위.
     /// non-nil이면 직접 조합이 진행 중이다.
     private(set) var directPreeditRange: NSRange?
+    /// `directPreeditRange`에 마지막으로 쓴 텍스트.
+    private(set) var directPreeditText = ""
+    /// 호스트가 반영했는지 아직 확인되지 않은 직접 조합 쓰기(오래된 순). 메모리에만 두고 로그에 남기지 않는다.
+    private(set) var unconfirmedDirectWrites: [DirectCompositionWrite] = []
     /// 이 클라이언트가 제자리 치환(replacementRange)을 지원하지 않음이 확인되면 true. `reset()`으로
     /// 지우지 않는다(`hanjaSessionContext`처럼 세션 객체 수명 동안 유지).
     private(set) var isDirectCompositionDisabled = false
@@ -195,12 +206,23 @@ final class InputSession {
         directPreeditRange != nil
     }
 
-    func setDirectPreeditRange(_ range: NSRange) {
+    func setDirectPreedit(range: NSRange, text: String) {
         directPreeditRange = range
+        directPreeditText = text
     }
 
     func clearDirectPreeditRange() {
         directPreeditRange = nil
+        directPreeditText = ""
+        unconfirmedDirectWrites.removeAll()
+    }
+
+    func recordDirectWrite(_ write: DirectCompositionWrite) {
+        unconfirmedDirectWrites.append(write)
+    }
+
+    func confirmDirectWrites() {
+        unconfirmedDirectWrites.removeAll()
     }
 
     func disableDirectComposition() {
@@ -645,7 +667,7 @@ final class InputSession {
     func reset() {
         hangul.reset()
         rangeState.finishComposition()
-        directPreeditRange = nil
+        clearDirectPreeditRange()
         compositionMode = .hangul
         realtimeClauseState = RealtimeClauseState()
         clearManualPanelState()
