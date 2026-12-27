@@ -122,6 +122,8 @@ struct InputCompositionEngine {
     /// closure so `documentContextFeatures` is observable synchronously within the same test. `var`
     /// for the same memberwise-init-default reason as `analyzeDocumentContext` above.
     var scheduleDocumentContextAnalysis: (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }
+    /// 직접 조합의 반영 지연 판정에 쓰는 시계. 테스트에서 시간을 주입한다.
+    var currentUptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     func updateDisplay() {
         if session.isRealtimeHanjaMode {
@@ -170,33 +172,75 @@ struct InputCompositionEngine {
         return client.selectedRange().location != NSNotFound
     }
 
+    /// 비동기 호스트가 직전 쓰기를 `selectedRange`/`attributedSubstring`에 반영할 때까지 기다려 주는 시간.
+    static let directWriteLagTolerance: TimeInterval = 0.5
+
+    private enum DirectPreeditStatus {
+        case intact
+        /// 호스트가 방금 쓴 내용을 아직 반영하지 않았다. 추적 중인 범위를 믿고 조합을 이어 간다.
+        case lagging
+        /// 허용 시간이 지나도록 캐럿이 쓰기 전 위치에 머물러 있다. 캐럿을 알려 주지 않는 호스트로 본다.
+        case unresponsive
+        case moved
+    }
+
     /// 직접 조합 범위 바로 뒤에 캐럿이 있고(가능하면 문서 내용도 preedit과 같은지) 확인한다.
-    func isDirectPreeditIntact() -> Bool {
+    /// 빠르게 입력하면 호스트가 쓰기 전의 캐럿이나 내용을 돌려줄 수 있으므로, 우리가 쓰기 직전에 있던
+    /// 값과 같으면 사용자가 캐럿을 옮긴 것과 구분한다.
+    private func directPreeditStatus() -> DirectPreeditStatus {
         guard let range = session.directPreeditRange else {
-            return false
+            return .moved
         }
 
         let selected = client.selectedRange()
-        guard selected.location == range.location + range.length, selected.length == 0 else {
-            return false
+        guard selected == NSRange(location: range.location + range.length, length: 0) else {
+            guard let write = session.unconfirmedDirectWrites.last(where: { $0.selectionBefore == selected }) else {
+                return .moved
+            }
+            return isWithinLagTolerance(write) ? .lagging : .unresponsive
         }
 
-        if let substring = client.attributedSubstring(from: range) {
-            return substring.string == session.preeditText
+        // 빈 문자열은 nil과 마찬가지로 내용을 알 수 없다는 뜻으로 본다.
+        guard let content = client.attributedSubstring(from: range)?.string,
+              !content.isEmpty,
+              content != session.preeditText
+        else {
+            return .intact
         }
 
-        return true
+        let isPreviousContent = session.unconfirmedDirectWrites.contains {
+            $0.preeditBefore == content && isWithinLagTolerance($0)
+        }
+        return isPreviousContent ? .lagging : .moved
+    }
+
+    private func isWithinLagTolerance(_ write: DirectCompositionWrite) -> Bool {
+        currentUptime() - write.uptime <= Self.directWriteLagTolerance
     }
 
     /// 사용자가 캐럿을 옮기거나 문서가 바뀌어 직접 조합 범위가 낡았으면 포기한다. 문서에 있는 텍스트는
     /// 사실상 확정된 것으로 둔다. 로그에는 범위/길이만 남긴다.
     func abandonDirectCompositionIfStale() {
-        guard session.isDirectComposing, !isDirectPreeditIntact() else {
+        guard session.isDirectComposing else {
             return
         }
 
+        let status = directPreeditStatus()
+        switch status {
+        case .intact:
+            session.confirmDirectWrites()
+            return
+        case .lagging:
+            debugLog("directLag unconfirmedWrites=\(session.unconfirmedDirectWrites.count)")
+            return
+        case .unresponsive:
+            session.disableDirectComposition()
+        case .moved:
+            break
+        }
+
         debugLog(
-            "directAbandon range=\(inputDebugRangeString(session.directPreeditRange ?? NSRange(location: NSNotFound, length: 0))) selected=\(inputDebugRangeString(client.selectedRange())) preeditLength=\(session.preeditText.utf16.count)"
+            "directAbandon status=\(status) range=\(inputDebugRangeString(session.directPreeditRange ?? NSRange(location: NSNotFound, length: 0))) selected=\(inputDebugRangeString(client.selectedRange())) preeditLength=\(session.preeditText.utf16.count)"
         )
         session.resetHangulState()
         session.clearDirectPreeditRange()
@@ -221,6 +265,15 @@ struct InputCompositionEngine {
         debugLog(
             "directInsert textLength=\(text.utf16.count) preeditLength=\(preedit.utf16.count) replacement=\(inputDebugRangeString(replacement))"
         )
+        session.recordDirectWrite(
+            DirectCompositionWrite(
+                selectionBefore: session.directPreeditRange.map {
+                    NSRange(location: $0.location + $0.length, length: 0)
+                } ?? replacement,
+                preeditBefore: session.directPreeditText,
+                uptime: currentUptime()
+            )
+        )
         client.insertText(text, replacementRange: replacement)
 
         guard !preedit.isEmpty else {
@@ -232,10 +285,12 @@ struct InputCompositionEngine {
             location: replacement.location + inputUTF16Length(of: committed),
             length: inputUTF16Length(of: preedit)
         )
-        session.setDirectPreeditRange(newRange)
+        session.setDirectPreedit(range: newRange, text: preedit)
 
+        // 쓰기 전 캐럿이 그대로 돌아오면 지연일 수 있으므로 다음 키에서 다시 판정한다.
         let selected = client.selectedRange()
-        if selected.location != newRange.location + newRange.length || selected.length != 0 {
+        if selected != NSRange(location: newRange.location + newRange.length, length: 0),
+           !session.unconfirmedDirectWrites.contains(where: { $0.selectionBefore == selected }) {
             debugLog(
                 "directDisable selected=\(inputDebugRangeString(selected)) expectedEnd=\(newRange.location + newRange.length)"
             )
